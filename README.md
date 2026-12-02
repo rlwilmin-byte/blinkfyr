@@ -25,35 +25,32 @@ It was originally built to synchronize an **AudioMoth** ultrasound recorder with
 
 ---
 
-## Example Arduino Sketches
+## Unified Firmware & Companion Logger
 
-Ready-to-flash examples are in the [`examples/`](examples/) folder:
+All functionality is consolidated into a single firmware sketch and companion Python logger in [`blinkfyr/`](blinkfyr/):
 
-### 1. [Camera & AudioMoth Time-Sync Beacon](examples/01_camera_audiomoth_sync/01_camera_audiomoth_sync.ino)
-* **What it does**: 
-  * Consolidated multimodal synchronization beacon with an unambiguous pulse encoding hierarchy:
-    * **3 Long Beeps (3x 1.0s)** on device boot or script startup (T=0 calibration).
-    * **1 Long Beep (1x 1.0s)** automatically every **30 minutes** (drift-free periodic heartbeat).
-    * **2 Short Beeps (2x 250ms)** on manual button press (drops on-demand marks without disrupting the 30-min schedule).
-  * Simultaneously flashes the 12V DC output (IR floodlamp / on-board LED) and sounds the 4.0 kHz piezo buzzer.
-  * Can be deployed completely standalone in the field on battery power, or connected to a PC/laptop via USB with the included [`logger.py`](examples/01_camera_audiomoth_sync/logger.py) companion script to record millisecond PC timestamps to CSV (`blinkfyr_sync_log.csv`).
-* **Use case**: Put it in front of your camera trap and AudioMoth to record identical acoustic and optical sync marks for effortless sub-millisecond post-hoc alignment.
+- **Firmware**: [`blinkfyr/blinkfyr.ino`](blinkfyr/blinkfyr.ino)
+- **PC Master Sync & Logger**: [`blinkfyr/logger.py`](blinkfyr/logger.py)
+- **Full Command & Profile Guide**: [`blinkfyr/README.md`](blinkfyr/README.md)
 
-### 2. [UV LepiLED Duty-Cycler & Cam Sync](examples/02_uv_lepiled_duty_cycle/02_uv_lepiled_duty_cycle.ino)
-* **What it does**: 
-  * Alternates between ON and OFF continuously.
-  * **Default (3-minute cycle)**: Starts in the ON state with 3 beeps, then runs 3 min ON, 3 min OFF, repeating.
-  * **Button toggle (15-second cycle)**: Pressing the button beeps 5 short chirps and switches to 15s ON, 15s OFF. Pressing it again switches back to 3-minute mode.
-  * Silent during steady ON and OFF periods (beeps only when switching modes or booting).
-* **Use case**: Comparing moth arrival rates under different lighting schedules while using the IR flash to let a night camera track exact on/off timestamps.
+### Switchable Operating Profiles (Saved in EEPROM)
 
-### 3. [UV Duty-Cycler with Live PC Serial Logging](examples/03_uv_duty_cycle_pc_logger/03_uv_duty_cycle_pc_logger.ino)
-* **What it does**:
-  * Same 3-minute / 15-second UV duty-cycling behavior as Example 02, but maintains an active USB serial connection to your PC.
-  * Emits structured event messages whenever the lights switch ON or OFF, or the mode is toggled.
-  * Includes a companion Python script (`logger.py`) that captures the exact local PC wall-clock timestamp (millisecond precision), prints live status to the console, and appends rows to a CSV spreadsheet (`blinkfyr_log.csv`).
-  * Also supports interactive keyboard commands from your PC (e.g. sending `'t'` to toggle modes remotely).
-* **Use case**: Lab or field-station experiments where a laptop or Raspberry Pi records the exact real-time timestamps of every lighting cycle alongside video and sensor logs.
+You can switch between profiles anytime from the `logger.py` terminal (`m`, `u`, or `a`), and the Arduino remembers the selected profile across reboots and power cycles:
+
+1. **`UV_DUTY` — UV LepiLED Attractor Duty-Cycler *(Default)***:
+   * Alternates switched 12V DC output ON ↔ OFF continuously, starting in **ON**.
+   * **3-minute sub-mode** (default on entry): 3 min ON / 3 min OFF (`3x 1.0s` confirmation chirps).
+   * **15-second sub-mode** (`t` or Pin 2 button): 15s ON / 15s OFF (`5x 120ms` confirmation chirps).
+   * Silent during steady ON/OFF periods so cameras visually track exact transitions on the IR floodlamp.
+2. **`AUDIOMOTH` — Camera & AudioMoth Time-Sync Beacon**:
+   * Simultaneously flashes the 12V DC output (IR floodlamp / LED) and sounds the 4.0 kHz piezo buzzer with an unambiguous pulse hierarchy:
+     * **3 Long Beeps (`3x 1.0s`)** on startup/profile switch ($T=0$ calibration).
+     * **1 Long Beep (`1x 1.0s`)** every **30 minutes** (drift-free periodic heartbeat).
+     * **2 Short Beeps (`2x 250ms`)** on Pin 2 button press or `'b'`/`'t'` serial command (on-demand mark without disrupting the 30-min grid).
+
+### Always-On PC Time Sync & Auto-Reconnect
+* Running `python blinkfyr/logger.py` automatically detects the Arduino, syncs its drift-free fallback clock to the PC's wall-clock schedule on every connect and USB reconnect, refreshes phase sync every 60 seconds, triggers exact wall-clock transitions (`:00/:03/:06...`, `:00/:15/:30/:45`, or `:00:00/:30:00`), and logs every event edge with millisecond PC timestamps to `blinkfyr_log.csv`.
+* Unplugging the PC leaves the board running autonomously in the field, phase-locked to the last PC sync.
 
 ---
 
@@ -110,13 +107,11 @@ The prototype was soldered on a standard Jaycar HP9556 experimenter board. Becau
 
 ## Quickstart
 
-1. Flash your chosen sketch using the Arduino IDE:
-   * Periodic camera/audio sync: `examples/01_camera_audiomoth_sync/01_camera_audiomoth_sync.ino` (paired with `logger.py` if PC logging is desired)
-   * Attractor duty cycler: `examples/02_uv_lepiled_duty_cycle/02_uv_lepiled_duty_cycle.ino`
-   * Duty cycler + PC timestamp logging: `examples/03_uv_duty_cycle_pc_logger/03_uv_duty_cycle_pc_logger.ino` (paired with `logger.py`)
+1. Flash [`blinkfyr/blinkfyr.ino`](blinkfyr/blinkfyr.ino) to your Arduino Uno using the Arduino IDE.
 2. Wire up the board according to the [layout guide](docs/BOARD_LAYOUT.md) and check your connections with a multimeter before plugging into power.
-3. Plug in 9V–15V DC power (bench PSU, 12V battery, etc.) into the power input jack.
-4. Plug your 12V loads (IR illuminator, UV light, etc.) into the switched DC output jack.
+3. *(Optional)* Run `python blinkfyr/logger.py` on your PC to sync the clock, toggle between `UV_DUTY` (default) and `AUDIOMOTH` profiles via terminal commands (`m`, `u`, `a`), and log millisecond timestamps to CSV.
+4. Plug in 9V–15V DC power (bench PSU, 12V battery, etc.) into the power input jack.
+5. Plug your 12V loads (IR illuminator, UV light, etc.) into the switched DC output jack.
 
 *(Tip: If using a security IR floodlamp that has a built-in daylight sensor dome on the front, stick a piece of black electrical tape over it so it fires in bright rooms during testing!)*
 
