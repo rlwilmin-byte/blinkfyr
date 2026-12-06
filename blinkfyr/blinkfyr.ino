@@ -312,7 +312,10 @@ void processMultiCharCommand(char *cmd) {
       cycleDurationMs = msUntilNext;
       hasPcSync = true;
       hasFiredAutoTimer = false;
-      logEvent("PC_PHASE_SYNC");
+      Serial.print(F("[INFO] PC_PHASE_SYNC | NEXT_MS: "));
+      Serial.print(msUntilNext);
+      Serial.print(F(" | UPTIME_MS: "));
+      Serial.println(millis());
     }
   }
 }

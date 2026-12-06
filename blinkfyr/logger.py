@@ -265,9 +265,10 @@ def open_and_sync_connection(fixed_port, shared):
         shared["ser"] = ser
         shared["needs_initial_sync"] = True
         try:
-            # Query active EEPROM profile/submode first; sync triggers on telemetry reply
-            ser.write(b"?")
-            ser.flush()
+            # If no boot banner/BOOT_INIT arrived on DTR reset, query active profile
+            if ser.in_waiting == 0:
+                ser.write(b"?")
+                ser.flush()
         except (serial.SerialException, OSError):
             try:
                 ser.close()
@@ -277,7 +278,7 @@ def open_and_sync_connection(fixed_port, shared):
             shared["needs_initial_sync"] = False
             return None, None
 
-    print(f"[{format_timestamp(datetime.datetime.now())}] Connected on {port}. Querying active profile for PC time-sync...")
+    print(f"[{format_timestamp(datetime.datetime.now())}] Connected on {port}. Waiting for board telemetry to lock PC time-sync...")
     return ser, port
 
 
@@ -426,11 +427,7 @@ def main():
                     shared["interval_sec"] = new_interval
 
                     schedule_changed = (new_interval != prev_interval) or (profile != prev_profile)
-                    now_mono = time.monotonic()
-                    status_needs_sync = reason == "STATUS_QUERY" and (
-                        shared.get("needs_initial_sync", False)
-                        or (now_mono - shared["last_sync_mono"] > 1.0)
-                    )
+                    status_needs_sync = (reason == "STATUS_QUERY") and shared.get("needs_initial_sync", False)
                     should_resync = (reason != "PC_PHASE_SYNC") and (
                         schedule_changed or (reason in RESET_RESYNC_EVENTS) or status_needs_sync
                     )
@@ -476,7 +473,10 @@ def main():
                 ])
                 csv_file.flush()
             else:
-                print(f"[{pc_timestamp}] [INFO] {line}")
+                if line.startswith("[INFO]"):
+                    print(f"[{pc_timestamp}] {line}")
+                else:
+                    print(f"[{pc_timestamp}] [INFO] {line}")
 
     except KeyboardInterrupt:
         print("\n\nStopping logger. All events saved to CSV.")
