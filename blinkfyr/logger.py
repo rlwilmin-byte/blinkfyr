@@ -21,7 +21,7 @@ Features:
 
 Usage:
     pip install pyserial
-    python logger.py [optional_port] [optional_output_file.csv]
+    python3 logger.py [optional_port] [optional_output_file.csv]
 """
 
 import csv
@@ -57,20 +57,32 @@ RESET_RESYNC_EVENTS = {
 }
 
 
+KNOWN_USB_VIDS = {0x2341, 0x2A03, 0x1A86, 0x0403, 0x10C4}
+
+
 def find_arduino_port():
-    """Attempts to auto-detect a connected Arduino / USB Serial device."""
+    """Attempts to auto-detect a connected Arduino / USB Serial device across Linux, macOS, and Windows."""
     ports = list(serial.tools.list_ports.comports())
     if not ports:
         return None
 
     for p in ports:
-        desc = (p.description or "").lower()
-        hwid = (p.hwid or "").lower()
-        if any(kw in desc or kw in hwid for kw in ("arduino", "ch340", "ftdi", "usb serial", "cdc")):
+        meta = " ".join(
+            str(x or "") for x in (p.description, p.hwid, p.manufacturer, p.product)
+        ).lower()
+        if p.vid in KNOWN_USB_VIDS or any(
+            kw in meta for kw in ("arduino", "ch340", "ftdi", "cp210", "usb serial", "usbmodem", "usbserial")
+        ):
             return p.device
 
-    if len(ports) == 1:
-        return ports[0].device
+    for p in ports:
+        dev = p.device or ""
+        if any(prefix in dev for prefix in ("/dev/ttyACM", "/dev/ttyUSB", "/dev/cu.usbmodem", "/dev/cu.usbserial")):
+            return p.device
+
+    real_ports = [p for p in ports if (p.hwid or "").lower() != "n/a"]
+    if len(real_ports) == 1:
+        return real_ports[0].device
     return None
 
 

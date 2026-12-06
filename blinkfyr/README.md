@@ -20,7 +20,7 @@ The active profile is stored in Arduino **EEPROM** so it persists across resets,
 
 ## PC Wall-Clock Synchronization & Auto-Reconnect
 
-When running `python logger.py`:
+When running `python3 logger.py`:
 1. **Sync on Every Connect & Reconnect**: On startup (and automatically if the USB cable is unplugged and plugged back in), `logger.py` queries the active EEPROM profile (`?`), calculates the exact remaining milliseconds until the next wall-clock boundary, and sends `SYNC:<ms>` to phase-lock the Arduino's drift-free fallback timer.
 2. **Master Wall-Clock Triggering**: While connected, `logger.py` triggers transitions via `'p'` at exact wall-clock boundaries (`:00:00`/`:30:00` for `AUDIOMOTH`, `:00/:03/:06...` for `UV_DUTY 3-MIN`, `:00/:15/:30/:45` for `UV_DUTY 15-SEC`) and refreshes `SYNC:<ms>` every 60 seconds (plus immediately on any mode/profile change) to eliminate ceramic resonator drift.
 3. **Seamless Field Fallback**: Unplugging the USB cable leaves the Arduino running autonomously on its phase-locked, drift-free `millis()` schedule.
@@ -39,11 +39,11 @@ When running `python logger.py`:
 pip install pyserial
 
 # Auto-detect port and log to blinkfyr_log.csv
-python logger.py
+python3 logger.py
 
 # Or specify port and/or custom CSV output file
-python logger.py /dev/ttyACM0 field_session.csv   # Linux
-python logger.py COM3 field_session.csv           # Windows
+python3 logger.py /dev/ttyACM0 field_session.csv   # Linux
+python3 logger.py COM3 field_session.csv           # Windows
 ```
 
 ---

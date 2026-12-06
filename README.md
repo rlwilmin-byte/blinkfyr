@@ -49,7 +49,7 @@ You can switch between profiles anytime from the `logger.py` terminal (`m`, `u`,
      * **2 Short Beeps (`2x 250ms`)** on Pin 2 button press or `'b'`/`'t'` serial command (on-demand mark without disrupting the 30-min grid).
 
 ### Always-On PC Time Sync & Auto-Reconnect
-* Running `python blinkfyr/logger.py` automatically detects the Arduino, syncs its drift-free fallback clock to the PC's wall-clock schedule on every connect and USB reconnect, refreshes phase sync every 60 seconds, triggers exact wall-clock transitions (`:00/:03/:06...`, `:00/:15/:30/:45`, or `:00:00/:30:00`), and logs every event edge with millisecond PC timestamps to `blinkfyr_log.csv`.
+* Running `python3 blinkfyr/logger.py` automatically detects the Arduino, syncs its drift-free fallback clock to the PC's wall-clock schedule on every connect and USB reconnect, refreshes phase sync every 60 seconds, triggers exact wall-clock transitions (`:00/:03/:06...`, `:00/:15/:30/:45`, or `:00:00/:30:00`), and logs every event edge with millisecond PC timestamps to `blinkfyr_log.csv`.
 * Unplugging the PC leaves the board running autonomously in the field, phase-locked to the last PC sync.
 
 ---
@@ -109,7 +109,7 @@ The prototype was soldered on a standard Jaycar HP9556 experimenter board. Becau
 
 1. Flash [`blinkfyr/blinkfyr.ino`](blinkfyr/blinkfyr.ino) to your Arduino Uno using the Arduino IDE.
 2. Wire up the board according to the [layout guide](docs/BOARD_LAYOUT.md) and check your connections with a multimeter before plugging into power.
-3. *(Optional)* Run `python blinkfyr/logger.py` on your PC to sync the clock, toggle between `UV_DUTY` (default) and `AUDIOMOTH` profiles via terminal commands (`m`, `u`, `a`), and log millisecond timestamps to CSV.
+3. *(Optional)* Run `python3 blinkfyr/logger.py` on your PC to sync the clock, toggle between `UV_DUTY` (default) and `AUDIOMOTH` profiles via terminal commands (`m`, `u`, `a`), and log millisecond timestamps to CSV.
 4. Plug in 9V–15V DC power (bench PSU, 12V battery, etc.) into the power input jack.
 5. Plug your 12V loads (IR illuminator, UV light, etc.) into the switched DC output jack.
 
