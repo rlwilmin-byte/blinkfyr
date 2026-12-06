@@ -59,6 +59,7 @@ const unsigned long INTERVAL_15_SEC_MS = 15UL * 1000UL;         //  15,000 ms
 const unsigned long INTERVAL_30_MIN_MS = 30UL * 60UL * 1000UL;  // 1,800,000 ms
 const unsigned long DEBOUNCE_MS        = 50UL;
 const unsigned long PC_RACE_GUARD_MS   = 1500UL;
+const unsigned long CMD_TIMEOUT_MS     = 250UL;
 
 // EEPROM addresses for persisting active profile across reboots
 const int EEPROM_MAGIC_ADDR   = 0;
@@ -96,7 +97,8 @@ Profile currentProfile = PROFILE_UV_DUTY;
 UvSubMode uvSubMode = UV_3_MIN;
 bool isOutputOn = false;
 
-unsigned long lastTimerEvent = 0;
+unsigned long cycleStartMs = 0;
+unsigned long cycleDurationMs = INTERVAL_3_MIN_MS;
 bool hasPcSync = false;
 unsigned long lastAutoTimerFireMs = 0;
 bool hasFiredAutoTimer = false;
@@ -118,6 +120,12 @@ unsigned long lastDebounceTime = 0;
 // Serial command buffer for multi-char commands (e.g., SYNC:180000)
 char cmdBuffer[32];
 uint8_t cmdBufferIdx = 0;
+unsigned long cmdBufferStartMs = 0;
+
+bool hasElapsed(unsigned long now, unsigned long start, unsigned long duration) {
+  long delta = static_cast<long>(now - start);
+  return delta >= 0 && static_cast<unsigned long>(delta) >= duration;
+}
 
 void setOutputHardware(bool active) {
   isOutputOn = active;
@@ -139,6 +147,12 @@ unsigned long getActiveIntervalMs() {
     return INTERVAL_30_MIN_MS;
   }
   return (uvSubMode == UV_3_MIN) ? INTERVAL_3_MIN_MS : INTERVAL_15_SEC_MS;
+}
+
+void resetCycleTimer(unsigned long nowMs) {
+  cycleStartMs = nowMs;
+  cycleDurationMs = getActiveIntervalMs();
+  hasFiredAutoTimer = false;
 }
 
 void logEvent(const char* reason) {
@@ -170,8 +184,9 @@ void logEvent(const char* reason) {
 void printStatusQuery() {
   logEvent("STATUS_QUERY");
   unsigned long intervalMs = getActiveIntervalMs();
-  unsigned long elapsed = millis() - lastTimerEvent;
-  unsigned long remaining = (elapsed < intervalMs) ? (intervalMs - elapsed) : 0;
+  long delta = static_cast<long>(millis() - cycleStartMs);
+  unsigned long elapsed = (delta > 0) ? static_cast<unsigned long>(delta) : 0UL;
+  unsigned long remaining = (elapsed < cycleDurationMs) ? (cycleDurationMs - elapsed) : 0UL;
 
   Serial.print(F("[INFO] PROFILE: "));
   Serial.print(currentProfile == PROFILE_UV_DUTY ? F("UV_DUTY") : F("AUDIOMOTH"));
@@ -227,10 +242,9 @@ void enterProfile(Profile newProfile, bool saveToEeprom, const char* reason) {
     EEPROM.update(EEPROM_PROFILE_ADDR, static_cast<uint8_t>(newProfile));
   }
 
-  lastTimerEvent = millis();
+  resetCycleTimer(millis());
   hasPcSync = false;
   lastAutoTimerFireMs = 0;
-  hasFiredAutoTimer = false;
 
   if (currentProfile == PROFILE_UV_DUTY) {
     uvSubMode = UV_3_MIN;
@@ -247,9 +261,8 @@ void toggleUvSubMode(const char* reason) {
   stopPattern();
   uvSubMode = (uvSubMode == UV_3_MIN) ? UV_15_SEC : UV_3_MIN;
   setOutputHardware(true);
-  lastTimerEvent = millis();
+  resetCycleTimer(millis());
   hasPcSync = false;
-  hasFiredAutoTimer = false;
 
   logEvent(reason);
   if (uvSubMode == UV_3_MIN) {
@@ -291,10 +304,12 @@ void processMultiCharCommand(char *cmd) {
     unsigned long msUntilNext = strtoul(ptr, &endPtr, 10);
     if (endPtr != ptr && msUntilNext > 0) {
       unsigned long intervalMs = getActiveIntervalMs();
-      if (msUntilNext > intervalMs) {
-        msUntilNext = intervalMs;
+      unsigned long maxSyncMs = intervalMs + 1000UL;
+      if (msUntilNext > maxSyncMs) {
+        msUntilNext = maxSyncMs;
       }
-      lastTimerEvent = millis() - (intervalMs - msUntilNext);
+      cycleStartMs = millis();
+      cycleDurationMs = msUntilNext;
       hasPcSync = true;
       hasFiredAutoTimer = false;
       logEvent("PC_PHASE_SYNC");
@@ -302,7 +317,16 @@ void processMultiCharCommand(char *cmd) {
   }
 }
 
+bool isValidSyncContinuationChar(char c) {
+  if (c >= '0' && c <= '9') return true;
+  return c == 'Y' || c == 'y' || c == 'N' || c == 'n' || c == 'C' || c == 'c' || c == ':';
+}
+
 void handleSerialCommands() {
+  if (cmdBufferIdx > 0 && hasElapsed(millis(), cmdBufferStartMs, CMD_TIMEOUT_MS)) {
+    cmdBufferIdx = 0;
+  }
+
   while (Serial.available() > 0) {
     char c = static_cast<char>(Serial.read());
 
@@ -313,6 +337,17 @@ void handleSerialCommands() {
         cmdBufferIdx = 0;
       }
       continue;
+    }
+
+    if (cmdBufferIdx > 0) {
+      if (isValidSyncContinuationChar(c)) {
+        if (cmdBufferIdx < sizeof(cmdBuffer) - 1) {
+          cmdBuffer[cmdBufferIdx++] = c;
+        }
+        continue;
+      }
+      // Stray or non-SYNC byte: drop stale prefix and fall through to single-char handling
+      cmdBufferIdx = 0;
     }
 
     if (cmdBufferIdx == 0) {
@@ -344,23 +379,20 @@ void handleSerialCommands() {
         continue;
       } else if (c == 'p' || c == 'P') {
         unsigned long now = millis();
-        if (hasFiredAutoTimer && (now - lastAutoTimerFireMs < PC_RACE_GUARD_MS)) {
+        if (hasFiredAutoTimer && !hasElapsed(now, lastAutoTimerFireMs, PC_RACE_GUARD_MS)) {
           // Fallback timer fired right before PC command arrived; re-anchor without double-firing
-          lastTimerEvent = now;
+          resetCycleTimer(now);
           hasPcSync = true;
-          hasFiredAutoTimer = false;
           logEvent("PC_SYNC_ACK");
         } else {
-          lastTimerEvent = now;
+          resetCycleTimer(now);
           hasPcSync = true;
-          hasFiredAutoTimer = false;
           triggerPeriodicAction("PC_TRIGGER");
         }
         continue;
       } else if (c == 'f' || c == 'F') {
-        lastTimerEvent = millis();
+        resetCycleTimer(millis());
         hasPcSync = true;
-        hasFiredAutoTimer = false;
         triggerPeriodicAction("PC_TRIGGER");
         continue;
       } else if (c == 'r' || c == 'R') {
@@ -369,11 +401,10 @@ void handleSerialCommands() {
       } else if (c == '?') {
         printStatusQuery();
         continue;
+      } else if (c == 'S' || c == 's') {
+        cmdBufferStartMs = millis();
+        cmdBuffer[cmdBufferIdx++] = c;
       }
-    }
-
-    if (cmdBufferIdx < sizeof(cmdBuffer) - 1) {
-      cmdBuffer[cmdBufferIdx++] = c;
     }
   }
 }
@@ -407,15 +438,17 @@ void setup() {
 }
 
 void loop() {
-  unsigned long now = millis();
-
   // 1. Process incoming USB serial commands (non-blocking)
   handleSerialCommands();
 
-  // 2. Drift-free periodic schedule (standalone or PC-synced fallback)
-  unsigned long intervalMs = getActiveIntervalMs();
-  if (now - lastTimerEvent >= intervalMs) {
-    lastTimerEvent += intervalMs;
+  // 2. Drift-free periodic schedule (re-sample millis() after serial IO to avoid underflow)
+  unsigned long now = millis();
+  if (hasElapsed(now, cycleStartMs, cycleDurationMs)) {
+    cycleStartMs += cycleDurationMs;
+    cycleDurationMs = getActiveIntervalMs();
+    if (hasElapsed(now, cycleStartMs, cycleDurationMs)) {
+      cycleStartMs = now;
+    }
     lastAutoTimerFireMs = now;
     hasFiredAutoTimer = true;
     const char* eventReason = hasPcSync ? "TIMER_FALLBACK" : "TIMER_TRIGGER";
@@ -423,11 +456,12 @@ void loop() {
   }
 
   // 3. Debounced physical button on Pin 2
+  now = millis();
   bool reading = digitalRead(BUTTON_PIN);
   if (reading != lastButtonReading) {
     lastDebounceTime = now;
   }
-  if ((now - lastDebounceTime) > DEBOUNCE_MS && reading != stableButtonState) {
+  if (hasElapsed(now, lastDebounceTime, DEBOUNCE_MS) && reading != stableButtonState) {
     stableButtonState = reading;
     if (stableButtonState == LOW) {
       if (currentProfile == PROFILE_UV_DUTY) {
@@ -440,7 +474,8 @@ void loop() {
   lastButtonReading = reading;
 
   // 4. Non-blocking pulse / chirp pattern engine
-  if (patternActive && (now - stepStartTime >= activePattern[patternStep])) {
+  now = millis();
+  if (patternActive && hasElapsed(now, stepStartTime, activePattern[patternStep])) {
     patternStep++;
     stepStartTime = now;
 

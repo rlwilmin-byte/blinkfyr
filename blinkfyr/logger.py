@@ -46,7 +46,7 @@ RECONNECT_POLL_SEC = 2.0
 BOOTLOADER_WAIT_SEC = 1.8
 FALLBACK_CUSHION_MS = 150
 
-RESYNC_EVENTS = {
+RESET_RESYNC_EVENTS = {
     "BOOT_INIT",
     "SCRIPT_STARTUP",
     "SERIAL_PROFILE_UV",
@@ -54,7 +54,6 @@ RESYNC_EVENTS = {
     "SERIAL_PROFILE_TOGGLE",
     "BUTTON_TOGGLE",
     "SERIAL_SUBMODE_TOGGLE",
-    "STATUS_QUERY",
 }
 
 
@@ -118,13 +117,18 @@ def get_ms_until(target, now=None):
     return max(0, int(delta * 1000))
 
 
+def get_mode_switch_lead_sec(interval_sec):
+    """Avoid cutting off a newly entered state if a wall-clock boundary is <2-5s away."""
+    return min(5.0, interval_sec * 0.3)
+
+
 def send_sync_command(ser, ms_remaining, interval_ms):
     """
     Sends `SYNC:<ms>` to phase-lock the Arduino's fallback timer.
     Adds a small cushion while connected so the PC's exact wall-clock `'p'` trigger
     always arrives just before the internal fallback timer.
     """
-    target_ms = min(interval_ms, max(1, ms_remaining + FALLBACK_CUSHION_MS))
+    target_ms = min(interval_ms + 1000, max(1, ms_remaining + FALLBACK_CUSHION_MS))
     msg = f"SYNC:{target_ms}\n"
     ser.write(msg.encode("ascii"))
     ser.flush()
@@ -208,7 +212,10 @@ def keyboard_input_loop(shared, stop_event):
                         ser.write(b"f")
                         ser.flush()
                         interval_sec = shared["interval_sec"]
-                        target = get_next_boundary(interval_sec)
+                        target = get_next_boundary(
+                            interval_sec,
+                            min_lead_sec=get_mode_switch_lead_sec(interval_sec),
+                        )
                         shared["target_boundary"] = target
                         ms = get_ms_until(target)
                         send_sync_command(ser, ms, interval_sec * 1000)
@@ -231,9 +238,7 @@ def keyboard_input_loop(shared, stop_event):
                         ser.flush()
                         print("  --> Sent status query ('?')")
                     else:
-                        ser.write(cmd[0].encode("ascii", errors="ignore"))
-                        ser.flush()
-                        print(f"  --> Sent '{cmd[0]}' to blinkfyr")
+                        print(f"  [!] Unknown command '{cmd}'. Valid commands: m, u, a, t, b, p, r, s, ?, q")
                 except (serial.SerialException, OSError) as exc:
                     print(f"  [!] Serial write failed: {exc}")
         except Exception:
@@ -258,28 +263,21 @@ def open_and_sync_connection(fixed_port, shared):
 
     with shared["lock"]:
         shared["ser"] = ser
-        interval_sec = shared["interval_sec"]
-        target = get_next_boundary(interval_sec)
-        shared["target_boundary"] = target
-        ms_rem = get_ms_until(target)
+        shared["needs_initial_sync"] = True
         try:
-            # Query active EEPROM profile/submode and send initial provisional sync
+            # Query active EEPROM profile/submode first; sync triggers on telemetry reply
             ser.write(b"?")
             ser.flush()
-            send_sync_command(ser, ms_rem, interval_sec * 1000)
-            shared["last_sync_mono"] = time.monotonic()
         except (serial.SerialException, OSError):
             try:
                 ser.close()
             except Exception:
                 pass
             shared["ser"] = None
+            shared["needs_initial_sync"] = False
             return None, None
 
-    print(
-        f"[{format_timestamp(datetime.datetime.now())}] Connected on {port}. "
-        f"Next PC sync boundary: {target.strftime('%H:%M:%S')} ({ms_rem / 1000.0:.1f}s)"
-    )
+    print(f"[{format_timestamp(datetime.datetime.now())}] Connected on {port}. Querying active profile for PC time-sync...")
     return ser, port
 
 
@@ -327,6 +325,7 @@ def main():
         "interval_sec": 180,
         "target_boundary": get_next_boundary(180),
         "last_sync_mono": time.monotonic(),
+        "needs_initial_sync": False,
     }
 
     stop_event = threading.Event()
@@ -427,15 +426,24 @@ def main():
                     shared["interval_sec"] = new_interval
 
                     schedule_changed = (new_interval != prev_interval) or (profile != prev_profile)
-                    should_resync = (reason in RESYNC_EVENTS or schedule_changed) and (reason != "PC_PHASE_SYNC")
+                    now_mono = time.monotonic()
+                    status_needs_sync = reason == "STATUS_QUERY" and (
+                        shared.get("needs_initial_sync", False)
+                        or (now_mono - shared["last_sync_mono"] > 1.0)
+                    )
+                    should_resync = (reason != "PC_PHASE_SYNC") and (
+                        schedule_changed or (reason in RESET_RESYNC_EVENTS) or status_needs_sync
+                    )
 
                     if should_resync and shared["ser"] is not None:
-                        new_target = get_next_boundary(new_interval, now_pc)
+                        lead_sec = get_mode_switch_lead_sec(new_interval) if reason in RESET_RESYNC_EVENTS else 0.1
+                        new_target = get_next_boundary(new_interval, now_pc, min_lead_sec=lead_sec)
                         shared["target_boundary"] = new_target
                         ms_rem = get_ms_until(new_target, now_pc)
                         try:
                             send_sync_command(shared["ser"], ms_rem, new_interval * 1000)
                             shared["last_sync_mono"] = time.monotonic()
+                            shared["needs_initial_sync"] = False
                             print(
                                 f"[{pc_timestamp}] [PC SYNC] Locked {profile} ({shared['submode']}) "
                                 f"-> next boundary {new_target.strftime('%H:%M:%S')} ({ms_rem / 1000.0:.1f}s)"
